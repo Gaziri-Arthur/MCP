@@ -4,6 +4,7 @@ import java.util.List;
 
 import br.edu.ifpr.mcp_server.mcp.tools.ExcelReaderTool;
 import br.edu.ifpr.mcp_server.mcp.tools.JsonDocTool;
+import br.edu.ifpr.mcp_server.mcp.tools.PdfReaderTool;
 import br.edu.ifpr.mcp_server.mcp.utils.McpToolDefinition;
 import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
 import io.modelcontextprotocol.server.McpServer;
@@ -24,7 +25,8 @@ public class McpServer01 {
       // lista de ferramentas disponíveis no servidor
       List<McpToolDefinition> tools = List.of(
     		  new JsonDocTool(),
-    		  new ExcelReaderTool()
+    		  new ExcelReaderTool(),
+              new PdfReaderTool()
     		  );
       // para cada ferramenta, executa seu registro para posterior execução
       for (McpToolDefinition tool : tools)
