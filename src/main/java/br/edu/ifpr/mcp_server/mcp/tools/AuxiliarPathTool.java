@@ -4,8 +4,11 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -22,9 +25,9 @@ import io.modelcontextprotocol.spec.McpSchema.Tool;
 
 public class AuxiliarPathTool implements McpToolDefinition {
 
-    // Defina o diretório raiz da SECAC absoluto aqui. 
+    // Defina o diretório raiz da SECAC absoluto aqui.
     // Por ora, usa o diretório de execução do processo Java.
-    private static final String ROOT_DIR = System.getProperty("user.dir"); //ALTERAÇÃO IMEDIATA
+    private static final String ROOT_DIR = System.getProperty("user.dir"); // ALTERAÇÃO IMEDIATA
     private static final int MAX_RESULTS = 15;
 
     @Override
@@ -32,25 +35,24 @@ public class AuxiliarPathTool implements McpToolDefinition {
         JsonSchema inputSchema = new JsonSchema(
                 "object",
                 Map.of(
-                    "termo_busca", Map.of(
-                        "type", "string",
-                        "description", "Parte do nome do arquivo, nome do aluno ou matrícula para realizar a busca no sistema."
-                    ),
-                    "subdiretorio", Map.of(
-                        "type", "string", 
-                        "description", "Pasta específica dentro do diretório raiz para restringir a busca. Se omitido, busca na raiz."
-                    )
-                ),
-                List.of("termo_busca"), // O subdiretório é opcional
+                        "termo_busca", Map.of(
+                                "type", "string",
+                                "description",
+                                "Obrigatório. Parte do nome do arquivo, nome do aluno ou matrícula para realizar a busca no sistema."),
+                        "subdiretorio", Map.of(
+                                "type", "string",
+                                "description",
+                                "Opcional. Fragmento do nome da pasta para restringir a busca. Se omitido, busca a partir da raiz.")),
+                List.of("termo_busca"), // Termo busca obrigatório
                 false,
                 null,
-                null
-        );
+                null);
 
         Tool tool = Tool.builder()
-                .name("buscar_arquivos")
-                .title("Buscar Arquivos Locais")
-                .description("Busca arquivos recursivamente a partir de um termo. Retorna o caminho específico, ou uma lista de caminhos absolutos correspondentes.")
+                .name("buscar_caminhos_arquivos")
+                .title("Buscar Caminhos de Arquivos Locais")
+                .description(
+                        "Busca arquivos recursivamente a partir de um termo. Retorna o caminho específico, ou uma lista de caminhos absolutos correspondentes.")
                 .inputSchema(inputSchema)
                 .build();
 
@@ -70,47 +72,77 @@ public class AuxiliarPathTool implements McpToolDefinition {
             String subdiretorio = (String) args.get("subdiretorio");
 
             if (termoBusca == null || termoBusca.trim().isEmpty()) {
-                return errorResult("Erro: O parâmetro 'termo_busca' é obrigatório e não pode estar vazio.");
+                return errorResult("Erro: O parâmetro 'termo_busca' é obrigatório.");
             }
 
-            Path searchRoot = Paths.get(ROOT_DIR);
-            if (subdiretorio != null && !subdiretorio.trim().isEmpty()) {
-                // Segurança: Impede sair da pasta raiz usando manipulação de string
-                if (subdiretorio.contains("..")) {
-                    return errorResult("Erro de segurança: Caminho de subdiretório inválido.");
-                }
-                searchRoot = searchRoot.resolve(subdiretorio);
-            }
-
-            if (!Files.exists(searchRoot) || !Files.isDirectory(searchRoot)) {
-                return errorResult("Erro: O diretório de busca não existe ou é inválido: " + searchRoot.toAbsolutePath());
+            Path rootPath = Paths.get(ROOT_DIR);
+            if (!Files.exists(rootPath) || !Files.isDirectory(rootPath)) {
+                return errorResult("Erro interno: O diretório raiz configurado no servidor é inválido: " + rootPath.toAbsolutePath());
             }
 
             String termoLower = termoBusca.toLowerCase();
-            List<String> resultados;
+            String subLower = (subdiretorio != null && !subdiretorio.trim().isEmpty()) ? subdiretorio.toLowerCase() : null;
 
-            // Busca recursiva utilizando NIO com fechamento automático (try-with-resources)
-            try (Stream<Path> walk = Files.walk(searchRoot)) {
-                resultados = walk
-                        .filter(Files::isRegularFile)
-                        .filter(p -> p.getFileName().toString().toLowerCase().contains(termoLower))
-                        .limit(MAX_RESULTS + 1) // +1 para verificar se a busca excedeu o limite
-                        .map(p -> p.toAbsolutePath().toString())
-                        .collect(Collectors.toList());
+            if (subLower != null && subLower.contains("..")) { // path traversal prevention
+                return errorResult("Erro de segurança: O uso de '..' não é permitido nos parâmetros de busca.");
             }
 
+            List<Path> diretoriosAlvo = new ArrayList<>();
+
+            if (subLower != null) {
+                try (Stream<Path> dirWalk = Files.walk(rootPath)) {
+                    diretoriosAlvo = dirWalk
+                            .filter(Files::isDirectory)
+                            .filter(p -> p.getFileName() != null && p.getFileName().toString().toLowerCase().contains(termoLower))
+                            .collect(Collectors.toList());
+                }
+
+                if (diretoriosAlvo.isEmpty()) {
+                    return CallToolResult.builder()
+                        .content(List.of(new TextContent(null, "Nenhum diretório encontrado correspondente ao fragmento: '" + subdiretorio + "'.")))
+                        .isError(false)
+                        .build();
+                }
+            } else {
+                diretoriosAlvo.add(rootPath);
+            }
+
+            Set<String> resultadosUnicos = new LinkedHashSet<>();
+
+            // unique files identification in the found directories
+            for (Path dir : diretoriosAlvo) {
+                if (resultadosUnicos.size() >= MAX_RESULTS + 1) break; 
+
+                try (Stream<Path> fileWalk = Files.walk(dir)) {
+                    List<String> parciais = fileWalk
+                        .filter(Files::isRegularFile)
+                        .filter(p -> p.getFileName() != null && p.getFileName().toString().toLowerCase().contains(termoLower))
+                        .limit((MAX_RESULTS + 1) - resultadosUnicos.size())
+                        .map(p -> p.toAbsolutePath().toString())
+                        .collect(Collectors.toList());
+                    
+                    resultadosUnicos.addAll(parciais);
+                }
+            }
+
+            List<String> resultados = new ArrayList<>(resultadosUnicos);
             StringBuilder output = new StringBuilder();
+
             if (resultados.isEmpty()) {
-                output.append("Nenhum arquivo correspondente encontrado para o termo: '").append(termoBusca).append("'.");
+                output.append("Nenhum arquivo correspondente encontrado para o termo: '").append(termoBusca);
             } else {
                 boolean hasMore = resultados.size() > MAX_RESULTS;
-                int displayCount = hasMore ? MAX_RESULTS : resultados.size();
+                int displayCount;
 
-                output.append("Encontrados ").append(hasMore ? "mais de " + MAX_RESULTS : resultados.size()).append(" arquivos.\n");
-                
+                output.append("Encontrados ").append(hasMore ? "mais de " + MAX_RESULTS : resultados.size())
+                        .append(" arquivos.\n");
+
                 if (hasMore) {
-                    output.append("Exibindo os primeiros ").append(MAX_RESULTS).append(" resultados. Caso o arquivo correto não esteja na lista, refine o 'termo_busca' ou especifique um 'subdiretorio'.\n\n");
+                    displayCount = MAX_RESULTS;
+                    output.append("Exibindo os primeiros ").append(MAX_RESULTS).append(
+                            " resultados. Caso o arquivo correto não esteja na lista, refine o 'termo_busca' ou especifique um 'subdiretorio'.\n\n");
                 } else {
+                    displayCount = resultados.size();
                     output.append("\n");
                 }
 
@@ -120,9 +152,9 @@ public class AuxiliarPathTool implements McpToolDefinition {
             }
 
             return CallToolResult.builder()
-                .content(List.of(new TextContent(null, output.toString())))
-                .isError(false)
-                .build();
+                    .content(List.of(new TextContent(null, output.toString())))
+                    .isError(false)
+                    .build();
 
         } catch (IOException ex) {
             return errorResult("Erro de I/O ao ler o sistema de arquivos: " + ex.getMessage());
@@ -133,8 +165,8 @@ public class AuxiliarPathTool implements McpToolDefinition {
 
     private CallToolResult errorResult(String message) {
         return CallToolResult.builder()
-            .content(List.of(new TextContent(null, message)))
-            .isError(true)
-            .build();
+                .content(List.of(new TextContent(null, message)))
+                .isError(true)
+                .build();
     }
 }
