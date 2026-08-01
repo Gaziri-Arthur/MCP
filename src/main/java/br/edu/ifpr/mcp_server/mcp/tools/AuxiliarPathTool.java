@@ -27,7 +27,7 @@ public class AuxiliarPathTool implements McpToolDefinition {
 
     // Defina o diretório raiz da SECAC absoluto aqui.
     // Por ora, usa o diretório de execução do processo Java.
-    private static final String ROOT_DIR = System.getProperty("user.dir"); // ALTERAÇÃO IMEDIATA
+    private static final String ROOT_DIR = System.getProperty("D:\\Testes_MCP"); // ALTERAÇÃO IMEDIATA
     private static final int MAX_RESULTS = 15;
 
     @Override
